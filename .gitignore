@@ -1,0 +1,11 @@
+# Built files to hand out (APK, web zip): rebuilt from mobile/ any time.
+release/
+
+# Local machine files, never commit
+.DS_Store
+.claude/
+*.jks
+*.keystore
+key.properties
+local.properties
+.env*
