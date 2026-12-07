@@ -1,6 +1,6 @@
 -- Database schema for Supabase (PostgreSQL). Stage 2 of docs/MVP-plan.md.
 -- Applied to the Supabase project "english-app" as migrations initial_schema,
--- helpers_to_private_schema, fk_indexes, logins_onboarding_stats, invite_codes and voice_rooms; this file is
+-- helpers_to_private_schema, fk_indexes, logins_onboarding_stats, invite_codes, voice_rooms and security_hardening; this file is
 -- their combined result.
 --
 -- Every center is a tenant. Row Level Security (RLS) makes each user see only
@@ -434,3 +434,59 @@ grant insert (room_id, reported_id, reason) on room_reports to authenticated;
 
 -- The room list updates live in the app.
 alter publication supabase_realtime add table rooms, room_members;
+
+-- ---------- Security hardening (migration security_hardening) ----------
+-- Self sign-up is switched off in Auth settings; as a second line of defence a
+-- prepared profile (private.pending_profiles) is only handed out once the
+-- account's email is confirmed — which happens at creation for accounts made
+-- by the platform (dashboard "Auto Confirm", admin API) and never for a
+-- stranger signing up with a made-up @login.english-app.local address.
+create or replace function private.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public, private as $$
+declare
+  p private.pending_profiles;
+begin
+  if new.email_confirmed_at is null then
+    return new;
+  end if;
+  select * into p from private.pending_profiles where email = new.email;
+  if found then
+    insert into profiles (id, center_id, role, full_name, course_id, login)
+      values (new.id, p.center_id, p.role, p.full_name, p.course_id, split_part(new.email, '@', 1))
+      on conflict (id) do nothing;
+    if p.demo_progress and p.course_id is not null then
+      perform private.seed_demo_progress(new.id, p.course_id);
+    end if;
+    delete from private.pending_profiles where email = new.email;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function private.handle_new_user();
+
+-- Accounts confirmed after creation get their prepared profile then.
+drop trigger if exists on_auth_user_confirmed on auth.users;
+create trigger on_auth_user_confirmed after update of email_confirmed_at on auth.users
+  for each row when (old.email_confirmed_at is null and new.email_confirmed_at is not null)
+  execute function private.handle_new_user();
+
+-- A center admin may only assign a course of their own center.
+create or replace function private.guard_profile_update() returns trigger
+language plpgsql security definer set search_path = public, private as $$
+begin
+  -- No signed-in user: the platform itself (SQL editor, service role).
+  if auth.uid() is null then
+    return new;
+  end if;
+  if not private.is_center_admin() and (new.course_id is distinct from old.course_id
+                                or new.full_name is distinct from old.full_name) then
+    raise exception 'only a center admin can change name or level';
+  end if;
+  if new.course_id is distinct from old.course_id and new.course_id is not null
+     and not private.course_in_my_center(new.course_id) then
+    raise exception 'course not found in your center';
+  end if;
+  return new;
+end $$;

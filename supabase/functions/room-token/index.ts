@@ -12,7 +12,7 @@
 // Secrets (Edge Functions → Secrets): LIVEKIT_URL (wss://...), LIVEKIT_API_KEY,
 // LIVEKIT_API_SECRET.
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { AccessToken, RoomServiceClient } from 'npm:livekit-server-sdk@2'
+import { AccessToken, RoomServiceClient, TrackSource } from 'npm:livekit-server-sdk@2'
 
 const MAX_PEOPLE = 6
 const LEVELS = ['Beginner', 'Elementary', 'Pre-Intermediate', 'Intermediate', 'Upper-Intermediate', 'Advanced']
@@ -51,8 +51,18 @@ const ensureLiveRoom = (id: string) =>
   })
 
 async function tokenFor(roomId: string, userId: string, name: string) {
-  const at = new AccessToken(LIVEKIT_KEY, LIVEKIT_SECRET, { identity: userId, name, ttl: '3h' })
-  at.addGrant({ room: roomId, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true })
+  // Short-lived and voice only: the token is needed just to connect (LiveKit
+  // refreshes it for people already inside), so an old token is useless soon
+  // after a kick, and nobody can push video or screen shares into a room.
+  const at = new AccessToken(LIVEKIT_KEY, LIVEKIT_SECRET, { identity: userId, name, ttl: '10m' })
+  at.addGrant({
+    room: roomId,
+    roomJoin: true,
+    canSubscribe: true,
+    canPublish: true,
+    canPublishSources: [TrackSource.MICROPHONE],
+    canPublishData: false,
+  })
   return { room_id: roomId, url: LIVEKIT_URL, token: await at.toJwt() }
 }
 
